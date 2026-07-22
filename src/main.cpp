@@ -1,4 +1,4 @@
-// S3 AdBlock — DNS sinkhole + web dashboard for the ESP32-S3 SuperMini.
+﻿// S3 AdBlock — DNS sinkhole + web dashboard for the ESP32-S3 SuperMini.
 // Blocklist = sorted 40-bit FNV-1a hashes in flash, binary-searched.
 // Dashboard at http://s3adblock.local : per-client stats, system info,
 // ban clients, add custom block domains. All control state persisted to flash.
@@ -15,7 +15,9 @@
 #include <ArduinoOTA.h>        // network firmware flashing (pio run over wifi)
 #include "lwip/etharp.h"
 #include "lwip/netif.h"
-#include "secrets.h"   // defines WIFI_SSID / WIFI_PASS — copy secrets.example.h and fill in
+#include "secrets.h"   // defines WIFI_SSID
+#include "led_indicator.h"
+
 
 // ---- WiFi config (runtime, overrides secrets.h) ----
 String cfgSsid = "";
@@ -30,26 +32,23 @@ static void loadWifiConfig() {
   cfgSsid = f.readStringUntil('\n'); cfgSsid.trim();
   cfgPass = f.readStringUntil('\n'); cfgPass.trim();
   cfgDhcp = f.readStringUntil('\n').toInt() != 0;
-  if (!cfgDhcp) {
-    cfgIp.fromString(f.readStringUntil('\n'));
-    cfgGw.fromString(f.readStringUntil('\n'));
-    cfgSubnet.fromString(f.readStringUntil('\n'));
-    cfgDns.fromString(f.readStringUntil('\n'));
-  }
+  cfgIp.fromString(f.readStringUntil('\n'));
+  cfgGw.fromString(f.readStringUntil('\n'));
+  cfgSubnet.fromString(f.readStringUntil('\n'));
+  cfgDns.fromString(f.readStringUntil('\n'));
   f.close();
-  if (!cfgDhcp && cfgIp[3] == 0) {
-    Serial.println("[wifi] .0 in saved config, forcing DHCP");
-    cfgDhcp = true; saveWifiConfig();
+  if (!cfgDhcp && (cfgIp[0]==0 || cfgIp[3]==0)) {
+    cfgIp = HARDCODED_IP; cfgGw = HARDCODED_GW;
+    cfgSubnet = HARDCODED_MASK; cfgDns = HARDCODED_DNS;
+    Serial.println("[wifi] using hardcoded static IP");
   }
 }
 static void saveWifiConfig() {
   File f = LittleFS.open("/wifi.cfg", "w"); if (!f) return;
   f.println(cfgSsid); f.println(cfgPass);
   f.println(cfgDhcp ? "1" : "0");
-  if (!cfgDhcp) {
-    f.println(cfgIp.toString()); f.println(cfgGw.toString());
-    f.println(cfgSubnet.toString()); f.println(cfgDns.toString());
-  }
+  f.println(cfgIp.toString()); f.println(cfgGw.toString());
+  f.println(cfgSubnet.toString()); f.println(cfgDns.toString());
   f.close();
   Serial.printf("[wifi] saved: dhcp=%d", cfgDhcp);
   if (!cfgDhcp) Serial.printf(" ip=%s", cfgIp.toString().c_str());
@@ -80,15 +79,6 @@ static bool tryConnect(const String& ssid, const String& pass, int timeoutSec) {
   int tries = 0;
   while (WiFi.status() != WL_CONNECTED && tries < timeoutSec * 4) {
     delay(250); tries++;
-  }
-  if (WiFi.status() == WL_CONNECTED && !cfgDhcp && WiFi.localIP()[3] == 0) {
-    Serial.println("[wifi] got .0 with static, switching to DHCP");
-    cfgDhcp = true; saveWifiConfig();
-    WiFi.disconnect(); delay(200);
-    WiFi.config((uint32_t)0, (uint32_t)0, (uint32_t)0);
-    WiFi.begin(ssid.c_str(), pass.c_str());
-    tries = 0;
-    while (WiFi.status() != WL_CONNECTED && tries < timeoutSec * 4) { delay(250); tries++; }
   }
   return WiFi.status() == WL_CONNECTED;
 }
@@ -199,7 +189,7 @@ static Dev* getClient(uint32_t ip) {
   for (int i = 0; i < numClients; i++) if (clients[i].ip == ip) { clients[i].lastSeen = millis(); return &clients[i]; }
   if (numClients < MAX_CLIENTS) {
     Dev* c = &clients[numClients++];
-    c->ip = ip; c->blocked = c->allowed = 0; c->lastSeen = millis(); c->banned = isBannedIP(ip); c->label = "";
+    c->ip = ip; c->blocked = c->allowed = 0; c->lastSeen = millis(); c->banned = isBannedIP(ip); c->label = "";  led_indicator_trigger_new_client();
     getMac(ip, c->mac); return c;
   }
   return nullptr;
@@ -237,8 +227,8 @@ static void handleDns() {
   bool ban = c && c->banned;
   bool blocked = ban || (dl && numHashes && isBlocked(domain));
   int rlen;
-  if (blocked) { rlen = buildBlocked(qend, qtype); totalBlocked++; if (c) c->blocked++; }
-  else         { rlen = forwardUpstream(qlen);     totalAllowed++; if (c) c->allowed++; }
+  if (blocked) { rlen = buildBlocked(qend, qtype); totalBlocked++; if (c) c->blocked++; led_indicator_trigger(true); }
+  else         { rlen = forwardUpstream(qlen);     totalAllowed++; if (c) c->allowed++; led_indicator_trigger(false); }
   if (rlen > 0) { dnsServer.beginPacket(cip, cport); dnsServer.write(buf, rlen); dnsServer.endPacket(); }
 }
 
@@ -246,7 +236,123 @@ static void handleDns() {
 static String macStr(const uint8_t* m) { char s[18]; snprintf(s, sizeof(s), "%02x:%02x:%02x:%02x:%02x:%02x", m[0],m[1],m[2],m[3],m[4],m[5]); return String(s); }
 static String jesc(const String& s) { String o; for (char ch : s) { if (ch == '"' || ch == '\\') o += '\\'; o += ch; } return o; }
 
-const char PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>S3 AdBlock</title><style>*{margin:0;padding:0;box-sizing:border-box}body{font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;min-height:100vh;background:linear-gradient(135deg,#e8f5e9 0%,#c8e6c9 25%,#a5d6a7 50%,#81c784 75%,#66bb6a 100%);color:#1b5e20}header{background:linear-gradient(135deg,#2e7d32,#1b5e20);padding:16px 20px;box-shadow:0 2px 12px rgba(0,0,0,.15);position:sticky;top:0;z-index:10}h1{margin:0;font-size:20px;font-weight:600;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.2)}h1 span{color:#a5d6a7;font-weight:300}.wrap{padding:20px;max-width:1000px;margin:auto}.cards{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}.card{background:rgba(255,255,255,.88);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.5);border-radius:14px;padding:14px 18px;flex:1;min-width:130px;box-shadow:0 2px 8px rgba(0,0,0,.06);transition:all .25s ease}.card:hover{transform:translateY(-3px);box-shadow:0 6px 20px rgba(46,125,50,.15)}.card .v{font-size:24px;font-weight:700;color:#1b5e20}.card .v.b{color:#c62828}.card .v.a{color:#2e7d32}.card .l{color:#558b2f;font-size:11px;text-transform:uppercase;letter-spacing:.6px;margin-top:2px;font-weight:500}h2{font-size:13px;color:#2e7d32;margin:22px 0 10px;text-transform:uppercase;letter-spacing:.8px;font-weight:600}table{width:100%;border-collapse:separate;border-spacing:0;background:rgba(255,255,255,.8);backdrop-filter:blur(8px);border-radius:12px;overflow:hidden;margin-bottom:18px;box-shadow:0 1px 4px rgba(0,0,0,.06)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid rgba(0,0,0,.06);font-size:13px}th{background:linear-gradient(135deg,#2e7d32,#388e3c);color:#fff;font-weight:500;text-transform:uppercase;letter-spacing:.5px;font-size:11px}tr:last-child td{border-bottom:none}tr:hover td{background:rgba(200,230,201,.4)}.b{color:#c62828;font-weight:600}.a{color:#2e7d32;font-weight:600}.tag{background:#e8f5e9;color:#2e7d32;border-radius:4px;padding:2px 7px;font-size:10px;font-weight:600}button{background:linear-gradient(135deg,#66bb6a,#43a047);color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:12px;font-weight:500;transition:all .2s}button:hover{background:linear-gradient(135deg,#43a047,#2e7d32);box-shadow:0 2px 8px rgba(46,125,50,.25)}button.ban{background:linear-gradient(135deg,#e53935,#c62828)}button.ban:hover{background:linear-gradient(135deg,#c62828,#b71c1c)}button.sec{background:rgba(255,255,255,.7);color:#2e7d32;border:1px solid #a5d6a7}button.sec:hover{background:#e8f5e9;box-shadow:none}input,select{background:rgba(255,255,255,.8);border:1px solid #c8e6c9;color:#1b5e20;border-radius:8px;padding:7px 10px;font-size:13px;outline:none;transition:border-color .2s}input:focus{border-color:#43a047;box-shadow:0 0 0 3px rgba(67,160,71,.15)}.inp-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}.hint{color:#558b2f;font-size:11px;margin-bottom:16px;opacity:.8}@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.card,table{animation:fadeIn .4s ease}label{font-size:12px;font-weight:600;min-width:70px}</style></head><body><header><h1>S3 AdBlock <span id=host></span></h1></header><div class=wrap><div class=cards id=sys></div><h2>CLIENTS</h2><table id=ct><thead><tr><th>Client</th><th>MAC</th><th>Blocked</th><th>Allowed</th><th></th></tr></thead><tbody></tbody></table><h2>WIFI NETWORK</h2><div style=background:rgba(255,255,255,.8);backdrop-filter:blur(8px);border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.06)><div class=inp-group><label>SSID</label><input id=wSsid placeholder="Network name" size=30></div><div class=inp-group><label>Password</label><input id=wPass type=password placeholder="WiFi password" size=30></div><div class=inp-group style=margin-top:8px><button id=saveWifiBtn onclick=saveWifi()>Save &amp; Reboot</button> <span id=wMsg class=hint></span></div><div class=hint>changes SSID/password and reboots, fallback on failure</div></div><h2>IP CONFIGURATION</h2><div style=background:rgba(255,255,255,.8);backdrop-filter:blur(8px);border-radius:12px;padding:14px;margin-bottom:18px;box-shadow:0 1px 4px rgba(0,0,0,.06)><div class=inp-group><label>IP mode</label><select id=wDhcp style=flex:1;max-width:200px><option value=1>DHCP</option><option value=0>Static IP</option></select></div><div id=wStatic style=display:none><div class=inp-group><label>IP</label><input id=wIp placeholder="192.168.1.100" size=16></div><div class=inp-group><label>Gateway</label><input id=wGw placeholder="192.168.1.1" size=16></div><div class=inp-group><label>Subnet</label><input id=wSn placeholder="255.255.255.0" size=16></div><div class=inp-group><label>DNS</label><input id=wDns placeholder="8.8.8.8" size=16></div></div><div class=inp-group style=margin-top:8px><button onclick=saveIp()>Save IP</button> <span id=ipMsg class=hint></span></div><div class=hint>applies immediately, no reboot needed</div></div><h2>REBOOT</h2><div class=inp-group><button onclick=doReboot()>Reboot device</button> <span id=rMsg class=hint></span></div><h2>CUSTOM BLOCKED DOMAINS</h2><div class=inp-group><input id=dom placeholder="ads.example.com" size=30><button onclick=addDom()>Block domain</button></div><table id=cl><tbody></tbody></table><h2>BLOCKLIST &mdash; UPLOAD</h2><form id=upf class=inp-group style=margin-bottom:4px><input type=file id=blf accept=.bin><button>Upload blocklist</button> <span id=upmsg class=hint></span></form><div class=hint>build blocklist.bin with tools/build_blocklist.py, then upload here &mdash; no USB</div><h2>BLOCKLIST &mdash; REMOTE AUTO-UPDATE</h2><div class=inp-group><input id=uurl placeholder="https://host/blocklist.bin" size=40> every <input id=uiv size=2 value=24 style=width:50px>h<button onclick=saveUpd()>Save</button> <button class=sec onclick=fetchNow()>Fetch now</button></div><div class=hint>device pulls a prebuilt blocklist.bin on a schedule. last: <span id=ustat>&mdash;</span></div><h2>FIRMWARE &mdash; OTA UPDATE</h2><form id=fwf class=inp-group style=margin-bottom:4px><input type=file id=fwb accept=.bin><button>Flash firmware</button> <span id=fwmsg class=hint></span></form><div class=hint>upload .pio/build/esp32-s3/firmware.bin &mdash; device verifies and reboots</div></div><script>function fmt(n){return n.toLocaleString()}async function load(){let s=await(await fetch('/stats.json')).json();host.textContent='@ '+s.ip;sys.innerHTML=[['Total blocked',fmt(s.blocked),'b'],['Total allowed',fmt(s.allowed),'a'],['Blocklist',fmt(s.domains)+' domains',''],['Clients',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Free RAM',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,'']].map(function(c){return '<div class=card><div class="v '+c[2]+'">'+c[1]+'</div><div class=l>'+c[0]+'</div></div>';}).join('');ct.tBodies[0].innerHTML=s.clients.sort(function(a,b){return (b.blocked+b.allowed)-(a.blocked+a.allowed);}).map(function(c){return '<tr><td>'+c.ip+(c.banned?' <span class=tag>BANNED</span>':'')+'</td><td>'+c.mac+'</td><td class=b>'+fmt(c.blocked)+'</td><td class=a>'+fmt(c.allowed)+'</td><td><button class=ban onclick="fetch(\'/ban?ip='+c.ip+'\').then(load)">'+(c.banned?'Unban':'Ban')+'</button></td></tr>';}).join('');cl.tBodies[0].innerHTML=s.custom.map(function(d){return '<tr><td>'+d+'</td><td style=text-align:right><button onclick="fetch(\'/unblock?d='+encodeURIComponent(d)+'\').then(load)">remove</button></td></tr>';}).join('')||'<tr><td style=color:#558b2f>none yet</td></tr>';if(document.activeElement!=uurl)uurl.value=s.upurl||'';if(document.activeElement!=uiv)uiv.value=s.upiv||24;ustat.textContent=s.upstat||'&mdash;';if(document.activeElement!=wSsid)wSsid.value=s.ssid||'';wDhcp.value=s.dhcp?'1':'0';wDhcp.onchange();if(!s.dhcp&&s.ip){wIp.value=s.ip;wGw.value=s.gw||'';wSn.value=s.subnet||'';wDns.value=s.dns||'';}}function addDom(){var d=dom.value.trim();if(d){fetch('/addblock?d='+encodeURIComponent(d)).then(function(){dom.value='';load();});}}function saveUpd(){fetch('/setupdate?u='+encodeURIComponent(uurl.value.trim())+'&h='+(parseInt(uiv.value)||24)).then(load);}function fetchNow(){ustat.textContent='fetching...';fetch('/fetchnow').then(function(r){return r.text();}).then(function(t){ustat.textContent=t;load();});}function saveIp(){var b=event.target;b.disabled=true;ipMsg.textContent='saving IP...';var p=new URLSearchParams();p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/ipcfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){ipMsg.textContent=t;setTimeout(function(){b.disabled=false;},2000);}).catch(function(){ipMsg.textContent='error';b.disabled=false;});}function saveWifi(){var b=saveWifiBtn;b.disabled=true;wMsg.textContent='saving and trying new WiFi...';var p=new URLSearchParams();p.set('ssid',wSsid.value.trim());p.set('pass',wPass.value);p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/wificfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){wMsg.textContent=t;setTimeout(function(){b.disabled=false;},3000);}).catch(function(){wMsg.textContent='error - check connection';b.disabled=false;});}function doReboot(){rMsg.textContent='rebooting...';fetch('/reboot').then(function(r){return r.text();}).then(function(t){rMsg.textContent=t+', page will reload...';setTimeout(function(){location.reload();},5000);});}var refreshTimer = setInterval(load,3000);wDhcp.onchange=function(){wStatic.style.display=this.value=='0'?'block':'none';if(this.value=='0'){clearInterval(refreshTimer);refreshTimer=null;document.getElementById('ipMsg').textContent='auto-refresh paused - click Save IP when done';}else if(!refreshTimer){refreshTimer=setInterval(load,3000);}};load();</script></body></html>)HTML";
+const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html>
+
+<html><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width,initial-scale=1" name="viewport"/>
+<title>S3 AdBlock - Admin</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+    font:12px/1.4 "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+    background-attachment: fixed;
+    color: #e2e8f0;
+    padding: 20px;
+    min-height: 100vh;
+}
+header{
+    border-bottom: 2px solid #00f7ff;
+    margin-bottom: 24px;
+    padding-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    color: #00f7ff;
+    text-shadow: 0 0 10px rgba(0, 247, 255, 0.3);
+}
+h1{font-size:16px;font-weight:700;text-transform:uppercase;letter-spacing:1px}
+h1 span{font-weight:400;color: #94a3b8;font-size:12px;margin-left:8px}
+.wrap{max-width:1200px;margin:0 auto}
+.cards{
+    display:grid;
+    grid-template-columns:repeat(auto-fill, minmax(160px, 1fr));
+    gap:0;
+    border-top:1px solid rgba(0, 247, 255, 0.2);
+    border-left:1px solid rgba(0, 247, 255, 0.2);
+    margin-bottom:24px;
+    box-shadow: 0 0 15px rgba(0, 0, 0, 0.3);
+}
+.card{
+    border-right:1px solid rgba(0, 247, 255, 0.2);
+    border-bottom:1px solid rgba(0, 247, 255, 0.2);
+    padding:10px 12px;
+    background: rgba(15, 23, 42, 0.6);
+    backdrop-filter: blur(4px);
+}
+.card .l{font-size:10px;color:#94a3b8;text-transform:uppercase;font-weight:600;margin-bottom:4px}
+.card .v{font-size:14px;font-weight:700;color:#fff}
+.card .v.b{color:#ff4d4d; text-shadow: 0 0 8px rgba(255, 77, 77, 0.4);}
+.card .v.a{color:#00f7ff; text-shadow: 0 0 8px rgba(0, 247, 255, 0.4);}
+h2{
+    font-size:11px;
+    font-weight:800;
+    color:#00f7ff;
+    margin:24px 0 8px;
+    text-transform:uppercase;
+    letter-spacing:0.5px;
+    border-left:3px solid #00f7ff;
+    padding-left:8px;
+}
+table{
+    width:100%;
+    border-collapse:collapse;
+    margin-bottom:16px;
+    border:1px solid rgba(0, 247, 255, 0.2);
+    background: rgba(15, 23, 42, 0.4);
+}
+th,td{padding:6px 10px;text-align:left;border-bottom:1px solid rgba(0, 247, 255, 0.1);font-size:12px}
+th{background: rgba(0, 247, 255, 0.1); color:#00f7ff; font-weight:600;font-size:11px;text-transform:uppercase}
+tr:last-child td{border-bottom:none}
+tr:hover td{background: rgba(0, 247, 255, 0.05)}
+.b{color:#ff4d4d;font-weight:600}
+.a{color:#00f7ff;font-weight:600}
+.tag{background:rgba(220, 38, 38, 0.2);color:#ff4d4d;border:1px solid #dc2626;border-radius:2px;padding:0 4px;font-size:10px;font-weight:700}
+button{
+    background:transparent;
+    color:#00f7ff;
+    border:1px solid #00f7ff;
+    border-radius:0;
+    padding:4px 8px;
+    cursor:pointer;
+    font-size:11px;
+    font-weight:600;
+    text-transform:uppercase;
+    transition:all 0.2s ease;
+}
+button:hover{background:#00f7ff;color:#1a1a2e;box-shadow: 0 0 10px rgba(0, 247, 255, 0.5);}
+button.ban{border-color:#ff4d4d;color:#ff4d4d}
+button.ban:hover{background:#ff4d4d;color:#fff;box-shadow: 0 0 10px rgba(255, 77, 77, 0.5);}
+button.sec{border-color:#94a3b8;color:#94a3b8}
+button.sec:hover{background:#94a3b8;color:#1a1a2e}
+button:disabled{opacity:0.3;cursor:not-allowed}
+input,select{
+    background: rgba(15, 23, 42, 0.8);
+    border:1px solid rgba(0, 247, 255, 0.3);
+    color:#fff;
+    border-radius:0;
+    padding:5px 8px;
+    font-size:12px;
+    outline:none;
+    font-family:inherit;
+}
+input:focus,select:focus{border-color:#00f7ff; box-shadow: 0 0 5px rgba(0, 247, 255, 0.3);}
+.inp-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.hint{color:#94a3b8;font-size:11px;margin-top:4px}
+label{font-size:11px;font-weight:700;width:100px;color:#94a3b8;text-transform:uppercase}
+.section-box{
+    border:1px solid rgba(0, 247, 255, 0.2);
+    padding:16px;
+    background: rgba(15, 23, 42, 0.6);
+    backdrop-filter: blur(8px);
+    margin-bottom:16px;
+}
+h3 {font-size: 11px; text-transform: uppercase; color: #fff; margin-bottom: 10px;}
+</style></head>
+<body><header><h1>S3 AdBlock <span id="host">@ 19.33.0.200</span></h1><div>Utility Dashboard v1.2</div></header><div class="wrap"><div class="cards" id="sys"><div class="card"><div class="l">Total blocked</div><div class="v b">31</div></div><div class="card"><div class="l">Total allowed</div><div class="v a">643</div></div><div class="card"><div class="l">Blocklist</div><div class="v">1,552,512 domains</div></div><div class="card"><div class="l">Clients</div><div class="v">4</div></div><div class="card"><div class="l">WiFi Signal</div><div class="v">-59 dBm</div></div><div class="card"><div class="l">Free RAM</div><div class="v">235 KB</div></div><div class="card"><div class="l">Uptime</div><div class="v">0d 0h 4m</div></div></div><h2>Network Clients</h2><table id="ct"><thead><tr><th>Client IP</th><th>MAC Address</th><th>Blocked</th><th>Allowed</th><th>Actions</th></tr></thead><tbody><tr><td>19.33.0.12</td><td>ee:c4:69:91:61:f6</td><td class="b">17</td><td class="a">220</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.12').then(load)">Ban</button></td></tr><tr><td>19.33.0.104</td><td>00:00:00:00:00:00</td><td class="b">11</td><td class="a">165</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.104').then(load)">Ban</button></td></tr><tr><td>19.33.0.13</td><td>c2:7a:75:1a:1f:45</td><td class="b">3</td><td class="a">161</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.13').then(load)">Ban</button></td></tr><tr><td>19.33.0.32</td><td>00:00:00:00:00:00</td><td class="b">0</td><td class="a">97</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.32').then(load)">Ban</button></td></tr></tbody></table><div style="display:grid;grid-template-columns:1fr 1fr;gap:20px"><div><h2>WiFi Network</h2><div class="section-box"><div class="inp-group"><label>SSID</label><input id="wSsid" placeholder="Network name" style="flex:1"/></div><div class="inp-group"><label>Password</label><input id="wPass" placeholder="WiFi password" style="flex:1" type="password"/></div><div class="inp-group" style="margin-top:12px"><button id="saveWifiBtn" onclick="saveWifi()">Save &amp; Reboot</button> <span class="hint" id="wMsg"></span></div><div class="hint">Updates SSID/Password and triggers device restart.</div></div><h2>IP Configuration</h2><div class="section-box"><div class="inp-group"><label>IP Mode</label><select id="wDhcp" style="flex:1"><option value="1">DHCP (Automatic)</option><option value="0">Static IP</option></select></div><div id="wStatic" style="display: block; margin-top:8px; border-top:1px solid rgba(0, 247, 255, 0.1); padding-top:8px;"><div class="inp-group"><label>IP</label><input id="wIp" placeholder="192.168.1.100" style="flex:1"/></div><div class="inp-group"><label>Gateway</label><input id="wGw" placeholder="192.168.1.1" style="flex:1"/></div><div class="inp-group"><label>Subnet</label><input id="wSn" placeholder="255.255.255.0" style="flex:1"/></div><div class="inp-group"><label>DNS</label><input id="wDns" placeholder="8.8.8.8" style="flex:1"/></div></div><div class="inp-group" style="margin-top:12px"><button onclick="saveIp()">Apply Settings</button> <span class="hint" id="ipMsg"></span></div></div></div><div><h2>Custom Rules</h2><div class="section-box"><div class="inp-group"><input id="dom" placeholder="ads.example.com" style="flex:1"/><button onclick="addDom()">Add Domain</button></div><table id="cl" style="margin-top:10px"><tbody><tr><td style="color:#94a3b8">No custom domains defined.</td></tr></tbody></table></div><h2>System Maintenance</h2><div class="section-box"><h3>Update Blocklist</h3><form action="http://19.33.0.200/upload" class="inp-group" enctype="multipart/form-data" id="upf" method="POST" style="margin:12px 0"><input accept=".bin" id="blf" name="file" style="flex:1" type="file"/><button>Upload</button></form><div class="hint" id="blmsg"></div><div class="hint">Upload prebuilt blocklist.bin files here.</div><h3 style="margin-top:20px">Remote Sync</h3><div class="inp-group" style="margin-top:8px"><input id="uurl" placeholder="https://host/blocklist.bin" style="flex:1"/> Every <input id="uiv" style="width:40px" value="24"/>h</div><div class="inp-group"><button onclick="saveUpd()">Save Config</button> <button class="sec" onclick="fetchNow()">Fetch Now</button></div><div class="hint">Status: <span id="ustat">Never</span></div><h3 style="margin-top:20px">Firmware OTA</h3><form action="http://19.33.0.200/update" class="inp-group" enctype="multipart/form-data" id="fwf" method="POST" style="margin:12px 0"><input accept=".bin" id="fwb" name="file" style="flex:1" type="file"/><button>Flash</button></form><div class="hint" id="fwmsg"></div><h3 style="margin-top:20px">Hardware Control</h3><div class="inp-group" style="margin-top:8px"><button onclick="doReboot()" style="border-color:#94a3b8">Reboot Device</button> <span class="hint" id="rMsg"></span><div class="inp-group" style="margin-top:8px"><label>LED Brightness</label><input type="range" id="ledBr" min="1" max="255" value="128" style="flex:1;max-width:200px" onchange="var v=this.value;fetch('/led',{method:'POST',body:new URLSearchParams({br:v})}).then(function(){ledVal.textContent=v});"><span id="ledVal" class="hint">128</span></div></div></div></div></div></div><script>function fmt(n){return typeof n==='number'?n.toLocaleString():n}async function load(){let s=await(await fetch('/stats.json')).json();host.textContent='@ '+s.ip;sys.innerHTML=[['Total blocked',fmt(s.blocked),'b'],['Total allowed',fmt(s.allowed),'a'],['Blocklist',fmt(s.domains)+' domains',''],['Clients',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Free RAM',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,'']].map(function(c){return '<div class=card><div class=l>'+c[0]+'</div><div class="v '+c[2]+'">'+c[1]+'</div></div>';}).join('');ct.tBodies[0].innerHTML=s.clients.sort(function(a,b){return (b.blocked+b.allowed)-(a.blocked+a.allowed);}).map(function(c){return '<tr><td>'+c.ip+(c.banned?' <span class=tag>BANNED</span>':'')+'</td><td>'+c.mac+'</td><td class=b>'+fmt(c.blocked)+'</td><td class=a>'+fmt(c.allowed)+'</td><td><button class=ban onclick="fetch(\'/ban?ip='+c.ip+'\').then(load)">'+(c.banned?'Unban':'Ban')+'</button></td></tr>';}).join('');cl.tBodies[0].innerHTML=s.custom.map(function(d){return '<tr><td>'+d+'</td><td style=text-align:right><button onclick="fetch(\'/unblock?d='+encodeURIComponent(d)+'\').then(load)">Remove</button></td></tr>';}).join('')||'<tr><td style=color:#94a3b8>No custom domains defined.</td></tr>';if(document.activeElement!=uurl)uurl.value=s.upurl||'';if(document.activeElement!=uiv)uiv.value=s.upiv||24;ustat.textContent=s.upstat||'Never';if(document.activeElement!=wSsid)wSsid.value=s.ssid||'';wDhcp.value=s.dhcp?'1':'0';wDhcp.onchange();if(!s.dhcp&&s.ip){wIp.value=s.ip;wGw.value=s.gw||'';wSn.value=s.subnet||'';wDns.value=s.dns||'';}}function addDom(){var d=dom.value.trim();if(d){fetch('/addblock?d='+encodeURIComponent(d)).then(function(){dom.value='';load();});}}function saveUpd(){fetch('/setupdate?u='+encodeURIComponent(uurl.value.trim())+'&h='+(parseInt(uiv.value)||24)).then(load);}function fetchNow(){ustat.textContent='fetching...';fetch('/fetchnow').then(function(r){return r.text();}).then(function(t){ustat.textContent=t;load();});}function saveIp(){var b=event.target;b.disabled=true;ipMsg.textContent='Saving IP...';var p=new URLSearchParams();p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/ipcfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){ipMsg.textContent=t;setTimeout(function(){b.disabled=false;},2000);}).catch(function(){ipMsg.textContent='Error';b.disabled=false;});}function saveWifi(){var b=saveWifiBtn;b.disabled=true;wMsg.textContent='Saving WiFi...';var p=new URLSearchParams();p.set('ssid',wSsid.value.trim());p.set('pass',wPass.value);p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/wificfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){wMsg.textContent=t;setTimeout(function(){b.disabled=false;},3000);}).catch(function(){wMsg.textContent='Error';b.disabled=false;});}function doReboot(){rMsg.textContent='Rebooting...';fetch('/reboot').then(function(r){return r.text();}).then(function(t){rMsg.textContent=t+', page will reload...';setTimeout(function(){location.reload();},5000);});}var refreshTimer = setInterval(load,3000);wDhcp.onchange=function(){wStatic.style.display=this.value=='0'?'block':'none';};upf.onsubmit=function(e){e.preventDefault();var b=upf.querySelector('button');b.disabled=1;blmsg.textContent='Uploading...';fetch('/upload',{method:'POST',body:new FormData(upf)}).then(function(r){return r.text();}).then(function(t){blmsg.textContent=t;b.disabled=0;load();}).catch(function(){blmsg.textContent='Error';b.disabled=0;});}
+fwf.onsubmit=function(e){e.preventDefault();var b=fwf.querySelector('button');b.disabled=1;fwmsg.textContent='Uploading...';fetch('/update',{method:'POST',body:new FormData(fwf)}).then(function(r){return r.text();}).then(function(t){fwmsg.textContent=t;setTimeout(function(){b.disabled=0;},2000);if(t=='ok, rebooting')setTimeout(function(){location.reload();},3000);}).catch(function(){fwmsg.textContent='Error';b.disabled=0;});}
+load();var ledLoad=function(){fetch('/led').then(function(r){return r.json();}).then(function(j){if(!document.activeElement||document.activeElement!=ledBr){ledBr.value=j.br;ledVal.textContent=j.br;}});};ledLoad();</script></body></html>)HTML";
 
 static void handleStats() {
   uint32_t up = millis() / 1000;
@@ -254,7 +360,7 @@ static void handleStats() {
   String j = "{\"ip\":\"" + WiFi.localIP().toString() + "\",\"ssid\":\"" + jesc(WiFi.SSID()) + "\",\"dhcp\":" + (cfgDhcp ? "true" : "false") + ",\"blocked\":" + totalBlocked + ",\"allowed\":" + totalAllowed +
              ",\"domains\":" + numHashes + ",\"rssi\":" + WiFi.RSSI() +
              ",\"heap\":" + ESP.getFreeHeap() + ",\"uptime\":\"" + ut + "\"" +
-             ",\"upurl\":\"" + jesc(updateUrl) + "\",\"upiv\":" + updateIntervalH + ",\"upstat\":\"" + jesc(updateStatus) + "\"" +
+             ",\"upurl\":\"" + jesc(updateUrl) + "\",\"upiv\":" + updateIntervalH + ",\"brightness\":" + String(led_indicator_get_brightness()) + ",\"upstat\":\"" + jesc(updateStatus) + "\"" +
              ",\"clients\":[";
   for (int i = 0; i < numClients; i++) { Dev& c = clients[i]; IPAddress ip(c.ip);
     j += (i ? "," : ""); j += "{\"ip\":\"" + ip.toString() + "\",\"mac\":\"" + macStr(c.mac) + "\",\"blocked\":" + c.blocked + ",\"allowed\":" + c.allowed + ",\"banned\":" + (c.banned?"true":"false") + "}"; }
@@ -384,6 +490,7 @@ static void handleFwUpload() {
 
 void setup() {
   Serial.begin(115200); delay(300);
+  led_indicator_init();
   Serial.println("\n[s3-adblock] booting");
   if (!LittleFS.begin(true)) Serial.println("LittleFS FAILED");
   blocklist = LittleFS.open(BLOCKLIST_PATH, "r");
@@ -423,13 +530,11 @@ void setup() {
   web.on("/wificfg", []() {
     if (web.method() == HTTP_POST) {
       String ns = web.arg("ssid"); ns.trim();
-      cfgSsid = ns; cfgPass = web.arg("pass");
-      cfgDhcp = ns != WiFi.SSID() || web.arg("dhcp") != "0";
-      if (!cfgDhcp) {
-        cfgIp.fromString(web.arg("ip")); cfgGw.fromString(web.arg("gw"));
+      cfgSsid = ns; String np = web.arg("pass"); if (np.length() > 0) cfgPass = np;
+      cfgDhcp = web.arg("dhcp") != "0";
+      cfgIp.fromString(web.arg("ip")); cfgGw.fromString(web.arg("gw"));
         cfgSubnet.fromString(web.arg("subnet")); cfgDns.fromString(web.arg("dns"));
-        if (cfgIp[3] == 0) { web.send(200, "text/plain", "error: IP ends with .0"); return; }
-      }
+        if (!cfgDhcp && cfgIp[3] == 0) { web.send(200, "text/plain", "error: IP ends with .0"); return; }
       saveWifiConfig();
       web.send(200, "text/plain", "saved, rebooting...");
       delay(100);
@@ -446,11 +551,9 @@ void setup() {
   web.on("/ipcfg", []() {
     if (web.method() == HTTP_POST) {
       cfgDhcp = web.arg("dhcp") != "0";
-      if (!cfgDhcp) {
-        cfgIp.fromString(web.arg("ip")); cfgGw.fromString(web.arg("gw"));
+      cfgIp.fromString(web.arg("ip")); cfgGw.fromString(web.arg("gw"));
         cfgSubnet.fromString(web.arg("subnet")); cfgDns.fromString(web.arg("dns"));
-        if (cfgIp[3] == 0) { web.send(200, "text/plain", "error: IP ends with .0"); return; }
-      }
+        if (!cfgDhcp && cfgIp[3] == 0) { web.send(200, "text/plain", "error: IP ends with .0"); return; }
       saveWifiConfig();
       web.send(200, "text/plain", cfgDhcp ? "saved (DHCP)" : ("saved: " + cfgIp.toString()));
       delay(100);
@@ -466,6 +569,7 @@ void setup() {
       }
     }
   });
+  web.on("/led", []() { if (web.method() == HTTP_POST) { int br = web.arg("br").toInt(); if (br < 0) br = 0; if (br > 255) br = 255; led_indicator_set_brightness(br); web.send(200, "text/plain", String(br)); } else { web.send(200, "application/json", "{\"br\":" + String(led_indicator_get_brightness()) + "}"); } });
   web.on("/reboot", []() { web.send(200, "text/plain", "rebooting"); delay(300); ESP.restart(); });
   web.on("/setupdate", []() {
     if (web.hasArg("u")) updateUrl = web.arg("u");
@@ -487,5 +591,6 @@ void loop() {
     if (lastCheckMs == 0) lastCheckMs = now;   // skip an immediate fetch on boot
     else if (now - lastCheckMs >= updateIntervalH * 3600000UL) { lastCheckMs = now; fetchBlocklist(updateUrl); }
   }
+  led_indicator_update();
   delay(1);
 }

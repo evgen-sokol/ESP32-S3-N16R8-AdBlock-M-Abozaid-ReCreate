@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+
+<html><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width,initial-scale=1" name="viewport"/>
+<title>S3 AdBlock - Admin</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+    font:12px/1.4 "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+    background-attachment: fixed;
+    color: #e2e8f0;
+    padding: 20px;
+    min-height: 100vh;
+}
+header{
+    border-bottom: 2px solid #00f7ff;
+    margin-bottom: 24px;
+    padding-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    color: #00f7ff;
+    text-shadow: 0 0 10px rgba(0, 247, 255, 0.3);
+}
+h1{font-size:16px;font-weight:700;text-transform:uppercase;letter-spacing:1px}
+h1 span{font-weight:400;color: #94a3b8;font-size:12px;margin-left:8px}
+.wrap{max-width:1200px;margin:0 auto}
+.cards{
+    display:grid;
+    grid-template-columns:repeat(auto-fill, minmax(160px, 1fr));
+    gap:0;
+    border-top:1px solid rgba(0, 247, 255, 0.2);
+    border-left:1px solid rgba(0, 247, 255, 0.2);
+    margin-bottom:24px;
+    box-shadow: 0 0 15px rgba(0, 0, 0, 0.3);
+}
+.card{
+    border-right:1px solid rgba(0, 247, 255, 0.2);
+    border-bottom:1px solid rgba(0, 247, 255, 0.2);
+    padding:10px 12px;
+    background: rgba(15, 23, 42, 0.6);
+    backdrop-filter: blur(4px);
+}
+.card .l{font-size:10px;color:#94a3b8;text-transform:uppercase;font-weight:600;margin-bottom:4px}
+.card .v{font-size:14px;font-weight:700;color:#fff}
+.card .v.b{color:#ff4d4d; text-shadow: 0 0 8px rgba(255, 77, 77, 0.4);}
+.card .v.a{color:#00f7ff; text-shadow: 0 0 8px rgba(0, 247, 255, 0.4);}
+h2{
+    font-size:11px;
+    font-weight:800;
+    color:#00f7ff;
+    margin:24px 0 8px;
+    text-transform:uppercase;
+    letter-spacing:0.5px;
+    border-left:3px solid #00f7ff;
+    padding-left:8px;
+}
+table{
+    width:100%;
+    border-collapse:collapse;
+    margin-bottom:16px;
+    border:1px solid rgba(0, 247, 255, 0.2);
+    background: rgba(15, 23, 42, 0.4);
+}
+th,td{padding:6px 10px;text-align:left;border-bottom:1px solid rgba(0, 247, 255, 0.1);font-size:12px}
+th{background: rgba(0, 247, 255, 0.1); color:#00f7ff; font-weight:600;font-size:11px;text-transform:uppercase}
+tr:last-child td{border-bottom:none}
+tr:hover td{background: rgba(0, 247, 255, 0.05)}
+.b{color:#ff4d4d;font-weight:600}
+.a{color:#00f7ff;font-weight:600}
+.tag{background:rgba(220, 38, 38, 0.2);color:#ff4d4d;border:1px solid #dc2626;border-radius:2px;padding:0 4px;font-size:10px;font-weight:700}
+button{
+    background:transparent;
+    color:#00f7ff;
+    border:1px solid #00f7ff;
+    border-radius:0;
+    padding:4px 8px;
+    cursor:pointer;
+    font-size:11px;
+    font-weight:600;
+    text-transform:uppercase;
+    transition:all 0.2s ease;
+}
+button:hover{background:#00f7ff;color:#1a1a2e;box-shadow: 0 0 10px rgba(0, 247, 255, 0.5);}
+button.ban{border-color:#ff4d4d;color:#ff4d4d}
+button.ban:hover{background:#ff4d4d;color:#fff;box-shadow: 0 0 10px rgba(255, 77, 77, 0.5);}
+button.sec{border-color:#94a3b8;color:#94a3b8}
+button.sec:hover{background:#94a3b8;color:#1a1a2e}
+button:disabled{opacity:0.3;cursor:not-allowed}
+input,select{
+    background: rgba(15, 23, 42, 0.8);
+    border:1px solid rgba(0, 247, 255, 0.3);
+    color:#fff;
+    border-radius:0;
+    padding:5px 8px;
+    font-size:12px;
+    outline:none;
+    font-family:inherit;
+}
+input:focus,select:focus{border-color:#00f7ff; box-shadow: 0 0 5px rgba(0, 247, 255, 0.3);}
+.inp-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.hint{color:#94a3b8;font-size:11px;margin-top:4px}
+label{font-size:11px;font-weight:700;width:100px;color:#94a3b8;text-transform:uppercase}
+.section-box{
+    border:1px solid rgba(0, 247, 255, 0.2);
+    padding:16px;
+    background: rgba(15, 23, 42, 0.6);
+    backdrop-filter: blur(8px);
+    margin-bottom:16px;
+}
+h3 {font-size: 11px; text-transform: uppercase; color: #fff; margin-bottom: 10px;}
+</style></head>
+<body><header><h1>S3 AdBlock <span id="host">@ 19.33.0.200</span></h1><div>Utility Dashboard v1.2</div></header><div class="wrap"><div class="cards" id="sys"><div class="card"><div class="l">Total blocked</div><div class="v b">31</div></div><div class="card"><div class="l">Total allowed</div><div class="v a">643</div></div><div class="card"><div class="l">Blocklist</div><div class="v">1,552,512 domains</div></div><div class="card"><div class="l">Clients</div><div class="v">4</div></div><div class="card"><div class="l">WiFi Signal</div><div class="v">-59 dBm</div></div><div class="card"><div class="l">Free RAM</div><div class="v">235 KB</div></div><div class="card"><div class="l">Uptime</div><div class="v">0d 0h 4m</div></div></div><h2>Network Clients</h2><table id="ct"><thead><tr><th>Client IP</th><th>MAC Address</th><th>Blocked</th><th>Allowed</th><th>Actions</th></tr></thead><tbody><tr><td>19.33.0.12</td><td>ee:c4:69:91:61:f6</td><td class="b">17</td><td class="a">220</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.12').then(load)">Ban</button></td></tr><tr><td>19.33.0.104</td><td>00:00:00:00:00:00</td><td class="b">11</td><td class="a">165</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.104').then(load)">Ban</button></td></tr><tr><td>19.33.0.13</td><td>c2:7a:75:1a:1f:45</td><td class="b">3</td><td class="a">161</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.13').then(load)">Ban</button></td></tr><tr><td>19.33.0.32</td><td>00:00:00:00:00:00</td><td class="b">0</td><td class="a">97</td><td><button class="ban" onclick="fetch('/ban?ip=19.33.0.32').then(load)">Ban</button></td></tr></tbody></table><div style="display:grid;grid-template-columns:1fr 1fr;gap:20px"><div><h2>WiFi Network</h2><div class="section-box"><div class="inp-group"><label>SSID</label><input id="wSsid" placeholder="Network name" style="flex:1"/></div><div class="inp-group"><label>Password</label><input id="wPass" placeholder="WiFi password" style="flex:1" type="password"/></div><div class="inp-group" style="margin-top:12px"><button id="saveWifiBtn" onclick="saveWifi()">Save &amp; Reboot</button> <span class="hint" id="wMsg"></span></div><div class="hint">Updates SSID/Password and triggers device restart.</div></div><h2>IP Configuration</h2><div class="section-box"><div class="inp-group"><label>IP Mode</label><select id="wDhcp" style="flex:1"><option value="1">DHCP (Automatic)</option><option value="0">Static IP</option></select></div><div id="wStatic" style="display: block; margin-top:8px; border-top:1px solid rgba(0, 247, 255, 0.1); padding-top:8px;"><div class="inp-group"><label>IP</label><input id="wIp" placeholder="192.168.1.100" style="flex:1"/></div><div class="inp-group"><label>Gateway</label><input id="wGw" placeholder="192.168.1.1" style="flex:1"/></div><div class="inp-group"><label>Subnet</label><input id="wSn" placeholder="255.255.255.0" style="flex:1"/></div><div class="inp-group"><label>DNS</label><input id="wDns" placeholder="8.8.8.8" style="flex:1"/></div></div><div class="inp-group" style="margin-top:12px"><button onclick="saveIp()">Apply Settings</button> <span class="hint" id="ipMsg"></span></div></div></div><div><h2>Custom Rules</h2><div class="section-box"><div class="inp-group"><input id="dom" placeholder="ads.example.com" style="flex:1"/><button onclick="addDom()">Add Domain</button></div><table id="cl" style="margin-top:10px"><tbody><tr><td style="color:#94a3b8">No custom domains defined.</td></tr></tbody></table></div><h2>System Maintenance</h2><div class="section-box"><h3>Update Blocklist</h3><form action="http://19.33.0.200/upload" class="inp-group" enctype="multipart/form-data" id="upf" method="POST" style="margin:12px 0"><input accept=".bin" id="blf" name="file" style="flex:1" type="file"/><button>Upload</button></form><div class="hint" id="blmsg"></div><div class="hint">Upload prebuilt blocklist.bin files here.</div><h3 style="margin-top:20px">Remote Sync</h3><div class="inp-group" style="margin-top:8px"><input id="uurl" placeholder="https://host/blocklist.bin" style="flex:1"/> Every <input id="uiv" style="width:40px" value="24"/>h</div><div class="inp-group"><button onclick="saveUpd()">Save Config</button> <button class="sec" onclick="fetchNow()">Fetch Now</button></div><div class="hint">Status: <span id="ustat">Never</span></div><h3 style="margin-top:20px">Firmware OTA</h3><form action="http://19.33.0.200/update" class="inp-group" enctype="multipart/form-data" id="fwf" method="POST" style="margin:12px 0"><input accept=".bin" id="fwb" name="file" style="flex:1" type="file"/><button>Flash</button></form><div class="hint" id="fwmsg"></div><h3 style="margin-top:20px">Hardware Control</h3><div class="inp-group" style="margin-top:8px"><button onclick="doReboot()" style="border-color:#94a3b8">Reboot Device</button> <span class="hint" id="rMsg"></span></div></div></div></div></div><script>function fmt(n){return typeof n==='number'?n.toLocaleString():n}async function load(){let s=await(await fetch('/stats.json')).json();host.textContent='@ '+s.ip;sys.innerHTML=[['Total blocked',fmt(s.blocked),'b'],['Total allowed',fmt(s.allowed),'a'],['Blocklist',fmt(s.domains)+' domains',''],['Clients',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Free RAM',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,'']].map(function(c){return '<div class=card><div class=l>'+c[0]+'</div><div class="v '+c[2]+'">'+c[1]+'</div></div>';}).join('');ct.tBodies[0].innerHTML=s.clients.sort(function(a,b){return (b.blocked+b.allowed)-(a.blocked+a.allowed);}).map(function(c){return '<tr><td>'+c.ip+(c.banned?' <span class=tag>BANNED</span>':'')+'</td><td>'+c.mac+'</td><td class=b>'+fmt(c.blocked)+'</td><td class=a>'+fmt(c.allowed)+'</td><td><button class=ban onclick="fetch(\'/ban?ip='+c.ip+'\').then(load)">'+(c.banned?'Unban':'Ban')+'</button></td></tr>';}).join('');cl.tBodies[0].innerHTML=s.custom.map(function(d){return '<tr><td>'+d+'</td><td style=text-align:right><button onclick="fetch(\'/unblock?d='+encodeURIComponent(d)+'\').then(load)">Remove</button></td></tr>';}).join('')||'<tr><td style=color:#94a3b8>No custom domains defined.</td></tr>';if(document.activeElement!=uurl)uurl.value=s.upurl||'';if(document.activeElement!=uiv)uiv.value=s.upiv||24;ustat.textContent=s.upstat||'Never';if(document.activeElement!=wSsid)wSsid.value=s.ssid||'';wDhcp.value=s.dhcp?'1':'0';wDhcp.onchange();if(!s.dhcp&&s.ip){wIp.value=s.ip;wGw.value=s.gw||'';wSn.value=s.subnet||'';wDns.value=s.dns||'';}}function addDom(){var d=dom.value.trim();if(d){fetch('/addblock?d='+encodeURIComponent(d)).then(function(){dom.value='';load();});}}function saveUpd(){fetch('/setupdate?u='+encodeURIComponent(uurl.value.trim())+'&h='+(parseInt(uiv.value)||24)).then(load);}function fetchNow(){ustat.textContent='fetching...';fetch('/fetchnow').then(function(r){return r.text();}).then(function(t){ustat.textContent=t;load();});}function saveIp(){var b=event.target;b.disabled=true;ipMsg.textContent='Saving IP...';var p=new URLSearchParams();p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/ipcfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){ipMsg.textContent=t;setTimeout(function(){b.disabled=false;},2000);}).catch(function(){ipMsg.textContent='Error';b.disabled=false;});}function saveWifi(){var b=saveWifiBtn;b.disabled=true;wMsg.textContent='Saving WiFi...';var p=new URLSearchParams();p.set('ssid',wSsid.value.trim());p.set('pass',wPass.value);p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/wificfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){wMsg.textContent=t;setTimeout(function(){b.disabled=false;},3000);}).catch(function(){wMsg.textContent='Error';b.disabled=false;});}function doReboot(){rMsg.textContent='Rebooting...';fetch('/reboot').then(function(r){return r.text();}).then(function(t){rMsg.textContent=t+', page will reload...';setTimeout(function(){location.reload();},5000);});}var refreshTimer = setInterval(load,3000);wDhcp.onchange=function(){wStatic.style.display=this.value=='0'?'block':'none';};upf.onsubmit=function(e){e.preventDefault();var b=upf.querySelector('button');b.disabled=1;blmsg.textContent='Uploading...';fetch('/upload',{method:'POST',body:new FormData(upf)}).then(function(r){return r.text();}).then(function(t){blmsg.textContent=t;b.disabled=0;load();}).catch(function(){blmsg.textContent='Error';b.disabled=0;});}
+fwf.onsubmit=function(e){e.preventDefault();var b=fwf.querySelector('button');b.disabled=1;fwmsg.textContent='Uploading...';fetch('/update',{method:'POST',body:new FormData(fwf)}).then(function(r){return r.text();}).then(function(t){fwmsg.textContent=t;setTimeout(function(){b.disabled=0;},2000);if(t=='ok, rebooting')setTimeout(function(){location.reload();},3000);}).catch(function(){fwmsg.textContent='Error';b.disabled=0;});}
+load();</script></body></html>

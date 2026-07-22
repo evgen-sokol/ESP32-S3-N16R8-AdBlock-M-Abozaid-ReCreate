@@ -1,11 +1,10 @@
 ﻿#pragma once
 #include <stdint.h>
 
-// Инициализация WS2812 на GPIO48
 void led_indicator_init();
-
-// Вызывать в loop() — manages LED timing/auto-off
 void led_indicator_update();
-
-// Вызывать при каждом DNS-запросе: blocked=true → RED, blocked=false → GREEN
 void led_indicator_trigger(bool blocked);
+void led_indicator_trigger_new_client();
+void led_indicator_set_brightness(uint8_t brightness);
+
+uint8_t led_indicator_get_brightness();
