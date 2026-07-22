@@ -17,30 +17,81 @@
 #include "lwip/netif.h"
 #include "secrets.h"   // defines WIFI_SSID / WIFI_PASS — copy secrets.example.h and fill in
 
-// ---- Temperature sensor ----
-// ESP32-C3: temperatureRead() is built-in.
-// ESP32-S3: requires the ESP-IDF HAL driver; if unavailable, report 0.0.
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
-#if __has_include("driver/temperature_sensor.h")
-#include "driver/temperature_sensor.h"
-static temperature_sensor_handle_t temp_handle = NULL;
-static float readTempS3() {
-    float v = 0;
-    if (temp_handle == NULL) {
-        temperature_sensor_config_t c = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
-        temperature_sensor_install(&c, &temp_handle);
-        temperature_sensor_enable(temp_handle);
-    }
-    temperature_sensor_get_celsius(temp_handle, &v);
-    return v;
+// ---- WiFi config (runtime, overrides secrets.h) ----
+String cfgSsid = "";
+String cfgPass = "";
+bool cfgDhcp = true;
+IPAddress cfgIp, cfgGw, cfgSubnet, cfgDns;
+String lastGoodSsid = "", lastGoodPass = "";
+
+static void saveWifiConfig();
+static void loadWifiConfig() {
+  File f = LittleFS.open("/wifi.cfg", "r"); if (!f) { Serial.println("[wifi] no config"); return; }
+  cfgSsid = f.readStringUntil('\n'); cfgSsid.trim();
+  cfgPass = f.readStringUntil('\n'); cfgPass.trim();
+  cfgDhcp = f.readStringUntil('\n').toInt() != 0;
+  if (!cfgDhcp) {
+    cfgIp.fromString(f.readStringUntil('\n'));
+    cfgGw.fromString(f.readStringUntil('\n'));
+    cfgSubnet.fromString(f.readStringUntil('\n'));
+    cfgDns.fromString(f.readStringUntil('\n'));
+  }
+  f.close();
+  if (!cfgDhcp && cfgIp[3] == 0) {
+    Serial.println("[wifi] .0 in saved config, forcing DHCP");
+    cfgDhcp = true; saveWifiConfig();
+  }
 }
-#define TEMP_READ() readTempS3()
-#else
-#define TEMP_READ() (0.0f)
-#endif
-#else
-#define TEMP_READ() temperatureRead()
-#endif
+static void saveWifiConfig() {
+  File f = LittleFS.open("/wifi.cfg", "w"); if (!f) return;
+  f.println(cfgSsid); f.println(cfgPass);
+  f.println(cfgDhcp ? "1" : "0");
+  if (!cfgDhcp) {
+    f.println(cfgIp.toString()); f.println(cfgGw.toString());
+    f.println(cfgSubnet.toString()); f.println(cfgDns.toString());
+  }
+  f.close();
+  Serial.printf("[wifi] saved: dhcp=%d", cfgDhcp);
+  if (!cfgDhcp) Serial.printf(" ip=%s", cfgIp.toString().c_str());
+  Serial.printf("\n");
+}
+static void saveLastGoodWifi() {
+  File f = LittleFS.open("/lastwifi.cfg", "w"); if (!f) return;
+  f.println(WiFi.SSID()); f.println(WiFi.psk());
+  f.close();
+}
+static bool loadLastGoodWifi() {
+  File f = LittleFS.open("/lastwifi.cfg", "r"); if (!f) return false;
+  lastGoodSsid = f.readStringUntil('\n'); lastGoodSsid.trim();
+  lastGoodPass = f.readStringUntil('\n'); lastGoodPass.trim();
+  f.close();
+  return lastGoodSsid.length() > 0;
+}
+static bool tryConnect(const String& ssid, const String& pass, int timeoutSec) {
+  if (ssid.length() == 0) return false;
+  WiFi.disconnect(); delay(100);
+  WiFi.mode(WIFI_STA); WiFi.setSleep(false);
+  if (cfgDhcp) {
+    WiFi.config(0u, 0u, 0u);
+  } else {
+    WiFi.config(cfgIp, cfgGw, cfgSubnet, cfgDns);
+  }
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  int tries = 0;
+  while (WiFi.status() != WL_CONNECTED && tries < timeoutSec * 4) {
+    delay(250); tries++;
+  }
+  if (WiFi.status() == WL_CONNECTED && !cfgDhcp && WiFi.localIP()[3] == 0) {
+    Serial.println("[wifi] got .0 with static, switching to DHCP");
+    cfgDhcp = true; saveWifiConfig();
+    WiFi.disconnect(); delay(200);
+    WiFi.config((uint32_t)0, (uint32_t)0, (uint32_t)0);
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    tries = 0;
+    while (WiFi.status() != WL_CONNECTED && tries < timeoutSec * 4) { delay(250); tries++; }
+  }
+  return WiFi.status() == WL_CONNECTED;
+}
 
 // ---- config ----
 static const IPAddress UPSTREAM(9, 9, 9, 9);     // Quad9
@@ -195,74 +246,13 @@ static void handleDns() {
 static String macStr(const uint8_t* m) { char s[18]; snprintf(s, sizeof(s), "%02x:%02x:%02x:%02x:%02x:%02x", m[0],m[1],m[2],m[3],m[4],m[5]); return String(s); }
 static String jesc(const String& s) { String o; for (char ch : s) { if (ch == '"' || ch == '\\') o += '\\'; o += ch; } return o; }
 
-const char PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>S3 AdBlock</title><style>
-body{font:14px system-ui,sans-serif;margin:0;background:#0d1117;color:#c9d1d9}
-header{background:#161b22;padding:14px 18px;border-bottom:1px solid #30363d}
-h1{margin:0;font-size:18px}h1 span{color:#3fb950}.wrap{padding:16px;max-width:1000px;margin:auto}
-.cards{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}
-.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 16px;flex:1;min-width:120px}
-.card .v{font-size:22px;font-weight:600}.card .l{color:#8b949e;font-size:12px}
-table{width:100%;border-collapse:collapse;background:#161b22;border-radius:8px;overflow:hidden;margin-bottom:18px}
-th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #21262d;font-size:13px}
-th{background:#21262d;color:#8b949e}tr:hover td{background:#1c2128}
-.b{color:#f85149}.a{color:#3fb950}.tag{background:#30363d;border-radius:4px;padding:1px 6px;font-size:11px}
-button{background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:4px 9px;cursor:pointer}
-button:hover{background:#30363d}.ban{color:#f85149}input{background:#0d1117;border:1px solid #30363d;color:#c9d1d9;border-radius:5px;padding:6px}
-h2{font-size:14px;color:#8b949e;margin:18px 0 8px}
-</style></head><body>
-<header><h1>🛡️ S3 AdBlock <span id=host></span></h1></header><div class=wrap>
-<div class=cards id=sys></div>
-<h2>CLIENTS</h2><table id=ct><thead><tr><th>Client</th><th>MAC</th><th>Blocked</th><th>Allowed</th><th></th></tr></thead><tbody></tbody></table>
-<h2>CUSTOM BLOCKED DOMAINS</h2>
-<div style=margin-bottom:8px><input id=dom placeholder="ads.example.com" size=30><button onclick=addDom()>Block domain</button></div>
-<table id=cl><tbody></tbody></table>
-<h2>BLOCKLIST &mdash; UPLOAD</h2>
-<form id=upf style=margin-bottom:6px><input type=file id=blf accept=.bin><button>Upload blocklist</button> <span id=upmsg style=color:#8b949e></span></form>
-<div style="color:#8b949e;font-size:12px;margin-bottom:18px">build <code>blocklist.bin</code> with <code>tools/build_blocklist.py</code>, then upload here &mdash; no USB</div>
-<h2>BLOCKLIST &mdash; REMOTE AUTO-UPDATE</h2>
-<div style=margin-bottom:6px><input id=uurl placeholder="https://host/blocklist.bin" size=40> every <input id=uiv size=2 value=24>h
-<button onclick=saveUpd()>Save</button> <button onclick=fetchNow()>Fetch now</button></div>
-<div style="color:#8b949e;font-size:12px;margin-bottom:18px">device pulls a prebuilt <code>blocklist.bin</code> on a schedule (e.g. a GitHub release asset). last: <span id=ustat>&mdash;</span></div>
-<h2>FIRMWARE &mdash; OTA UPDATE</h2>
-<form id=fwf style=margin-bottom:6px><input type=file id=fwb accept=.bin><button>Flash firmware</button> <span id=fwmsg style=color:#8b949e></span></form>
-<div style="color:#8b949e;font-size:12px;margin-bottom:18px">upload <code>.pio/build/esp32-s3/firmware.bin</code> &mdash; device verifies it and reboots into it</div>
-</div><script>
-function fmt(n){return n.toLocaleString()}
-async function load(){let s=await(await fetch('/stats.json')).json();
-host.textContent='@ '+s.ip;
-sys.innerHTML=[['Total blocked',fmt(s.blocked),'b'],['Total allowed',fmt(s.allowed),'a'],['Blocklist',fmt(s.domains)+' domains',''],
-['Clients',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Temp',s.temp+' °C',''],['Free RAM',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,'']]
-.map(c=>`<div class=card><div class="v ${c[2]}">${c[1]}</div><div class=l>${c[0]}</div></div>`).join('');
-ct.tBodies[0].innerHTML=s.clients.sort((a,b)=>(b.blocked+b.allowed)-(a.blocked+a.allowed)).map(c=>
-`<tr><td>${c.ip}${c.banned?' <span class=tag style=color:#f85149>BANNED</span>':''}</td><td>${c.mac}</td>
-<td class=b>${fmt(c.blocked)}</td><td class=a>${fmt(c.allowed)}</td>
-<td><button class=ban onclick="fetch('/ban?ip=${c.ip}').then(load)">${c.banned?'Unban':'Ban'}</button></td></tr>`).join('');
-cl.tBodies[0].innerHTML=s.custom.map(d=>`<tr><td>${d}</td><td style=text-align:right><button onclick="fetch('/unblock?d='+encodeURIComponent('${d}')).then(load)">remove</button></td></tr>`).join('')||'<tr><td style=color:#8b949e>none yet</td></tr>';
-if(document.activeElement!=uurl)uurl.value=s.upurl||'';
-if(document.activeElement!=uiv)uiv.value=s.upiv||24;
-ustat.textContent=s.upstat||'—';}
-function addDom(){let d=dom.value.trim();if(d){fetch('/addblock?d='+encodeURIComponent(d)).then(()=>{dom.value='';load()})}}
-function saveUpd(){fetch('/setupdate?u='+encodeURIComponent(uurl.value.trim())+'&h='+(parseInt(uiv.value)||24)).then(load)}
-function fetchNow(){ustat.textContent='fetching...';fetch('/fetchnow').then(r=>r.text()).then(t=>{ustat.textContent=t;load()})}
-fwf.onsubmit=async e=>{e.preventDefault();let f=fwb.files[0];if(!f)return;fwmsg.textContent='flashing '+(f.size/1048576).toFixed(2)+' MB...';
-let fd=new FormData();fd.append('f',f);
-try{let r=await fetch('/update',{method:'POST',body:fd});fwmsg.textContent=r.ok?'✓ rebooting, reconnect in ~15s':'✗ '+await r.text();}
-catch(_){fwmsg.textContent='✓ rebooting, reconnect in ~15s';}};
-upf.onsubmit=async e=>{e.preventDefault();let f=blf.files[0];if(!f)return;
-upmsg.textContent='uploading '+(f.size/1048576).toFixed(2)+' MB...';
-let fd=new FormData();fd.append('f',f);
-try{let r=await fetch('/upload',{method:'POST',body:fd});upmsg.textContent=r.ok?'✓ updated':'✗ '+await r.text();}
-catch(_){upmsg.textContent='✗ upload failed';}
-blf.value='';setTimeout(load,600);};
-load();setInterval(load,3000);
-</script></body></html>)HTML";
+const char PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>S3 AdBlock</title><style>*{margin:0;padding:0;box-sizing:border-box}body{font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;min-height:100vh;background:linear-gradient(135deg,#e8f5e9 0%,#c8e6c9 25%,#a5d6a7 50%,#81c784 75%,#66bb6a 100%);color:#1b5e20}header{background:linear-gradient(135deg,#2e7d32,#1b5e20);padding:16px 20px;box-shadow:0 2px 12px rgba(0,0,0,.15);position:sticky;top:0;z-index:10}h1{margin:0;font-size:20px;font-weight:600;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.2)}h1 span{color:#a5d6a7;font-weight:300}.wrap{padding:20px;max-width:1000px;margin:auto}.cards{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}.card{background:rgba(255,255,255,.88);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.5);border-radius:14px;padding:14px 18px;flex:1;min-width:130px;box-shadow:0 2px 8px rgba(0,0,0,.06);transition:all .25s ease}.card:hover{transform:translateY(-3px);box-shadow:0 6px 20px rgba(46,125,50,.15)}.card .v{font-size:24px;font-weight:700;color:#1b5e20}.card .v.b{color:#c62828}.card .v.a{color:#2e7d32}.card .l{color:#558b2f;font-size:11px;text-transform:uppercase;letter-spacing:.6px;margin-top:2px;font-weight:500}h2{font-size:13px;color:#2e7d32;margin:22px 0 10px;text-transform:uppercase;letter-spacing:.8px;font-weight:600}table{width:100%;border-collapse:separate;border-spacing:0;background:rgba(255,255,255,.8);backdrop-filter:blur(8px);border-radius:12px;overflow:hidden;margin-bottom:18px;box-shadow:0 1px 4px rgba(0,0,0,.06)}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid rgba(0,0,0,.06);font-size:13px}th{background:linear-gradient(135deg,#2e7d32,#388e3c);color:#fff;font-weight:500;text-transform:uppercase;letter-spacing:.5px;font-size:11px}tr:last-child td{border-bottom:none}tr:hover td{background:rgba(200,230,201,.4)}.b{color:#c62828;font-weight:600}.a{color:#2e7d32;font-weight:600}.tag{background:#e8f5e9;color:#2e7d32;border-radius:4px;padding:2px 7px;font-size:10px;font-weight:600}button{background:linear-gradient(135deg,#66bb6a,#43a047);color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:12px;font-weight:500;transition:all .2s}button:hover{background:linear-gradient(135deg,#43a047,#2e7d32);box-shadow:0 2px 8px rgba(46,125,50,.25)}button.ban{background:linear-gradient(135deg,#e53935,#c62828)}button.ban:hover{background:linear-gradient(135deg,#c62828,#b71c1c)}button.sec{background:rgba(255,255,255,.7);color:#2e7d32;border:1px solid #a5d6a7}button.sec:hover{background:#e8f5e9;box-shadow:none}input,select{background:rgba(255,255,255,.8);border:1px solid #c8e6c9;color:#1b5e20;border-radius:8px;padding:7px 10px;font-size:13px;outline:none;transition:border-color .2s}input:focus{border-color:#43a047;box-shadow:0 0 0 3px rgba(67,160,71,.15)}.inp-group{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}.hint{color:#558b2f;font-size:11px;margin-bottom:16px;opacity:.8}@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.card,table{animation:fadeIn .4s ease}label{font-size:12px;font-weight:600;min-width:70px}</style></head><body><header><h1>S3 AdBlock <span id=host></span></h1></header><div class=wrap><div class=cards id=sys></div><h2>CLIENTS</h2><table id=ct><thead><tr><th>Client</th><th>MAC</th><th>Blocked</th><th>Allowed</th><th></th></tr></thead><tbody></tbody></table><h2>WIFI NETWORK</h2><div style=background:rgba(255,255,255,.8);backdrop-filter:blur(8px);border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.06)><div class=inp-group><label>SSID</label><input id=wSsid placeholder="Network name" size=30></div><div class=inp-group><label>Password</label><input id=wPass type=password placeholder="WiFi password" size=30></div><div class=inp-group style=margin-top:8px><button id=saveWifiBtn onclick=saveWifi()>Save &amp; Reboot</button> <span id=wMsg class=hint></span></div><div class=hint>changes SSID/password and reboots, fallback on failure</div></div><h2>IP CONFIGURATION</h2><div style=background:rgba(255,255,255,.8);backdrop-filter:blur(8px);border-radius:12px;padding:14px;margin-bottom:18px;box-shadow:0 1px 4px rgba(0,0,0,.06)><div class=inp-group><label>IP mode</label><select id=wDhcp style=flex:1;max-width:200px><option value=1>DHCP</option><option value=0>Static IP</option></select></div><div id=wStatic style=display:none><div class=inp-group><label>IP</label><input id=wIp placeholder="192.168.1.100" size=16></div><div class=inp-group><label>Gateway</label><input id=wGw placeholder="192.168.1.1" size=16></div><div class=inp-group><label>Subnet</label><input id=wSn placeholder="255.255.255.0" size=16></div><div class=inp-group><label>DNS</label><input id=wDns placeholder="8.8.8.8" size=16></div></div><div class=inp-group style=margin-top:8px><button onclick=saveIp()>Save IP</button> <span id=ipMsg class=hint></span></div><div class=hint>applies immediately, no reboot needed</div></div><h2>REBOOT</h2><div class=inp-group><button onclick=doReboot()>Reboot device</button> <span id=rMsg class=hint></span></div><h2>CUSTOM BLOCKED DOMAINS</h2><div class=inp-group><input id=dom placeholder="ads.example.com" size=30><button onclick=addDom()>Block domain</button></div><table id=cl><tbody></tbody></table><h2>BLOCKLIST &mdash; UPLOAD</h2><form id=upf class=inp-group style=margin-bottom:4px><input type=file id=blf accept=.bin><button>Upload blocklist</button> <span id=upmsg class=hint></span></form><div class=hint>build blocklist.bin with tools/build_blocklist.py, then upload here &mdash; no USB</div><h2>BLOCKLIST &mdash; REMOTE AUTO-UPDATE</h2><div class=inp-group><input id=uurl placeholder="https://host/blocklist.bin" size=40> every <input id=uiv size=2 value=24 style=width:50px>h<button onclick=saveUpd()>Save</button> <button class=sec onclick=fetchNow()>Fetch now</button></div><div class=hint>device pulls a prebuilt blocklist.bin on a schedule. last: <span id=ustat>&mdash;</span></div><h2>FIRMWARE &mdash; OTA UPDATE</h2><form id=fwf class=inp-group style=margin-bottom:4px><input type=file id=fwb accept=.bin><button>Flash firmware</button> <span id=fwmsg class=hint></span></form><div class=hint>upload .pio/build/esp32-s3/firmware.bin &mdash; device verifies and reboots</div></div><script>function fmt(n){return n.toLocaleString()}async function load(){let s=await(await fetch('/stats.json')).json();host.textContent='@ '+s.ip;sys.innerHTML=[['Total blocked',fmt(s.blocked),'b'],['Total allowed',fmt(s.allowed),'a'],['Blocklist',fmt(s.domains)+' domains',''],['Clients',s.clients.length,''],['WiFi',s.rssi+' dBm',''],['Free RAM',Math.round(s.heap/1024)+' KB',''],['Uptime',s.uptime,'']].map(function(c){return '<div class=card><div class="v '+c[2]+'">'+c[1]+'</div><div class=l>'+c[0]+'</div></div>';}).join('');ct.tBodies[0].innerHTML=s.clients.sort(function(a,b){return (b.blocked+b.allowed)-(a.blocked+a.allowed);}).map(function(c){return '<tr><td>'+c.ip+(c.banned?' <span class=tag>BANNED</span>':'')+'</td><td>'+c.mac+'</td><td class=b>'+fmt(c.blocked)+'</td><td class=a>'+fmt(c.allowed)+'</td><td><button class=ban onclick="fetch(\'/ban?ip='+c.ip+'\').then(load)">'+(c.banned?'Unban':'Ban')+'</button></td></tr>';}).join('');cl.tBodies[0].innerHTML=s.custom.map(function(d){return '<tr><td>'+d+'</td><td style=text-align:right><button onclick="fetch(\'/unblock?d='+encodeURIComponent(d)+'\').then(load)">remove</button></td></tr>';}).join('')||'<tr><td style=color:#558b2f>none yet</td></tr>';if(document.activeElement!=uurl)uurl.value=s.upurl||'';if(document.activeElement!=uiv)uiv.value=s.upiv||24;ustat.textContent=s.upstat||'&mdash;';if(document.activeElement!=wSsid)wSsid.value=s.ssid||'';wDhcp.value=s.dhcp?'1':'0';wDhcp.onchange();if(!s.dhcp&&s.ip){wIp.value=s.ip;wGw.value=s.gw||'';wSn.value=s.subnet||'';wDns.value=s.dns||'';}}function addDom(){var d=dom.value.trim();if(d){fetch('/addblock?d='+encodeURIComponent(d)).then(function(){dom.value='';load();});}}function saveUpd(){fetch('/setupdate?u='+encodeURIComponent(uurl.value.trim())+'&h='+(parseInt(uiv.value)||24)).then(load);}function fetchNow(){ustat.textContent='fetching...';fetch('/fetchnow').then(function(r){return r.text();}).then(function(t){ustat.textContent=t;load();});}function saveIp(){var b=event.target;b.disabled=true;ipMsg.textContent='saving IP...';var p=new URLSearchParams();p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/ipcfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){ipMsg.textContent=t;setTimeout(function(){b.disabled=false;},2000);}).catch(function(){ipMsg.textContent='error';b.disabled=false;});}function saveWifi(){var b=saveWifiBtn;b.disabled=true;wMsg.textContent='saving and trying new WiFi...';var p=new URLSearchParams();p.set('ssid',wSsid.value.trim());p.set('pass',wPass.value);p.set('dhcp',wDhcp.value);if(wDhcp.value=='0'){p.set('ip',wIp.value.trim());p.set('gw',wGw.value.trim());p.set('subnet',wSn.value.trim());p.set('dns',wDns.value.trim());}fetch('/wificfg',{method:'POST',body:p}).then(function(r){return r.text();}).then(function(t){wMsg.textContent=t;setTimeout(function(){b.disabled=false;},3000);}).catch(function(){wMsg.textContent='error - check connection';b.disabled=false;});}function doReboot(){rMsg.textContent='rebooting...';fetch('/reboot').then(function(r){return r.text();}).then(function(t){rMsg.textContent=t+', page will reload...';setTimeout(function(){location.reload();},5000);});}var refreshTimer = setInterval(load,3000);wDhcp.onchange=function(){wStatic.style.display=this.value=='0'?'block':'none';if(this.value=='0'){clearInterval(refreshTimer);refreshTimer=null;document.getElementById('ipMsg').textContent='auto-refresh paused - click Save IP when done';}else if(!refreshTimer){refreshTimer=setInterval(load,3000);}};load();</script></body></html>)HTML";
 
 static void handleStats() {
   uint32_t up = millis() / 1000;
   char ut[24]; snprintf(ut, sizeof(ut), "%lud %luh %lum", up/86400, (up%86400)/3600, (up%3600)/60);
-  String j = "{\"ip\":\"" + WiFi.localIP().toString() + "\",\"blocked\":" + totalBlocked + ",\"allowed\":" + totalAllowed +
-             ",\"domains\":" + numHashes + ",\"rssi\":" + WiFi.RSSI() + ",\"temp\":" + String(TEMP_READ(), 1) +
+  String j = "{\"ip\":\"" + WiFi.localIP().toString() + "\",\"ssid\":\"" + jesc(WiFi.SSID()) + "\",\"dhcp\":" + (cfgDhcp ? "true" : "false") + ",\"blocked\":" + totalBlocked + ",\"allowed\":" + totalAllowed +
+             ",\"domains\":" + numHashes + ",\"rssi\":" + WiFi.RSSI() +
              ",\"heap\":" + ESP.getFreeHeap() + ",\"uptime\":\"" + ut + "\"" +
              ",\"upurl\":\"" + jesc(updateUrl) + "\",\"upiv\":" + updateIntervalH + ",\"upstat\":\"" + jesc(updateStatus) + "\"" +
              ",\"clients\":[";
@@ -401,10 +391,25 @@ void setup() {
   loadCustom(); loadBanned(); loadUpdateCfg();
   Serial.printf("custom: %d, banned: %d\n", numCustom, numBanned);
 
-  WiFi.mode(WIFI_STA); WiFi.setSleep(false); WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("WiFi"); while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
+  loadWifiConfig();
+  if (cfgSsid.length() > 0) {
+    Serial.printf("[wifi] connecting to %s (dhcp=%d)\n", cfgSsid.c_str(), cfgDhcp);
+    if (!tryConnect(cfgSsid, cfgPass, 15)) {
+      Serial.println("[wifi] failed, trying last good");
+      if (loadLastGoodWifi()) tryConnect(lastGoodSsid, lastGoodPass, 15);
+    }
+  } else {
+    cfgSsid = WIFI_SSID; cfgPass = WIFI_PASS; cfgDhcp = true;
+    WiFi.disconnect(); delay(50);
+    WiFi.mode(WIFI_STA); WiFi.setSleep(false);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.print("WiFi"); while (WiFi.status() != WL_CONNECTED) { delay(300); Serial.print("."); }
+  }
+  saveLastGoodWifi();
   Serial.printf("\nWiFi up: %s\n", WiFi.localIP().toString().c_str());
-  if (MDNS.begin("s3adblock")) { MDNS.addService("http", "tcp", 80); Serial.println("dashboard: http://s3adblock.local"); }
+  MDNS.begin("s3adblock"); MDNS.addService("http", "tcp", 80);
 
   dnsServer.begin(DNS_PORT); upstreamCli.begin(0);
   web.on("/", []() { web.send_P(200, "text/html", PAGE); });
@@ -415,6 +420,53 @@ void setup() {
   web.on("/upload", HTTP_POST, handleUploadDone, handleUpload);      // blocklist OTA
   web.on("/update", HTTP_POST, handleFwUpdateDone, handleFwUpload);  // firmware OTA
   web.on("/fetchnow", []() { fetchBlocklist(updateUrl); web.send(200, "text/plain", updateStatus); });
+  web.on("/wificfg", []() {
+    if (web.method() == HTTP_POST) {
+      String ns = web.arg("ssid"); ns.trim();
+      cfgSsid = ns; cfgPass = web.arg("pass");
+      cfgDhcp = ns != WiFi.SSID() || web.arg("dhcp") != "0";
+      if (!cfgDhcp) {
+        cfgIp.fromString(web.arg("ip")); cfgGw.fromString(web.arg("gw"));
+        cfgSubnet.fromString(web.arg("subnet")); cfgDns.fromString(web.arg("dns"));
+        if (cfgIp[3] == 0) { web.send(200, "text/plain", "error: IP ends with .0"); return; }
+      }
+      saveWifiConfig();
+      web.send(200, "text/plain", "saved, rebooting...");
+      delay(100);
+      tryConnect(cfgSsid, cfgPass, 20);
+      saveLastGoodWifi();
+      delay(300); ESP.restart();
+    } else {
+      String j = "{\"ssid\":\"" + jesc(cfgSsid) + "\",\"dhcp\":" + (cfgDhcp ? "true" : "false");
+      if (!cfgDhcp) j += ",\"ip\":\"" + cfgIp.toString() + "\",\"gw\":\"" + cfgGw.toString() + "\",\"subnet\":\"" + cfgSubnet.toString() + "\",\"dns\":\"" + cfgDns.toString() + "\"";
+      j += "}";
+      web.send(200, "application/json", j);
+    }
+  });
+  web.on("/ipcfg", []() {
+    if (web.method() == HTTP_POST) {
+      cfgDhcp = web.arg("dhcp") != "0";
+      if (!cfgDhcp) {
+        cfgIp.fromString(web.arg("ip")); cfgGw.fromString(web.arg("gw"));
+        cfgSubnet.fromString(web.arg("subnet")); cfgDns.fromString(web.arg("dns"));
+        if (cfgIp[3] == 0) { web.send(200, "text/plain", "error: IP ends with .0"); return; }
+      }
+      saveWifiConfig();
+      web.send(200, "text/plain", cfgDhcp ? "saved (DHCP)" : ("saved: " + cfgIp.toString()));
+      delay(100);
+      String ssid = WiFi.SSID(); String pass = WiFi.psk();
+      WiFi.disconnect(); delay(200);
+      WiFi.mode(WIFI_STA); WiFi.setSleep(false);
+      if (cfgDhcp) WiFi.config((uint32_t)0, (uint32_t)0, (uint32_t)0);
+      else WiFi.config(cfgIp, cfgGw, cfgSubnet, cfgDns);
+      WiFi.begin(ssid.c_str(), pass.c_str());
+      int w = 0; while (WiFi.status() != WL_CONNECTED && w < 120) { delay(500); w++; }
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.printf("[ipcfg] reconnect IP: %s\n", WiFi.localIP().toString().c_str());
+      }
+    }
+  });
+  web.on("/reboot", []() { web.send(200, "text/plain", "rebooting"); delay(300); ESP.restart(); });
   web.on("/setupdate", []() {
     if (web.hasArg("u")) updateUrl = web.arg("u");
     if (web.hasArg("h")) { updateIntervalH = web.arg("h").toInt(); if (updateIntervalH < 1) updateIntervalH = 1; }
